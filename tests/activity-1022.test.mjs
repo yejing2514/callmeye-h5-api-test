@@ -28,7 +28,7 @@ function fixture(options = {}) {
   const requests = [], sleeps = [], logs = [];
   const fetchImpl = async (url, init = {}) => {
     const target = new URL(url), body = init.body ? JSON.parse(init.body) : undefined;
-    const path = target.pathname.replace('/api','');
+    const path = target.pathname.replace(/^\/(?:api|mall-api)/,'');
     requests.push({url:target,init,path,body});
     if (options.respond) {
       const result = options.respond({target,init,path,body,elapsed,submissions});
@@ -102,6 +102,9 @@ test('1022 inspect queries the supplied read APIs without creating sessions, dra
     '/aospay/virtual_currency_user_wallet','/aospay/virtual_currency_user_bill',
     '/aosbase/withdraw_getconfig','/aosbase/withdraw_show']) assert.ok(paths.includes(path),path);
   assert.ok(paths.some(path=>path.endsWith('/13109567.json')));
+  // aospay/* must hit the mall gateway; /api/aospay/* is gateway 1007 URI_NOT_FOUND.
+  assert.ok(f.requests.every(request=>request.url.pathname.startsWith('/mall-api/') ===
+    request.path.startsWith('/aospay/')),'钱包/流水接口必须走 /mall-api，其余接口必须走 /api');
   assert.ok(paths.every(path=>!path.includes('621') && !path.includes('10609040')));
   assert.ok(f.logs.every(line=>!line.includes(env.LINPING_TOKEN) && !line.includes('offline-1022-session')));
 });
@@ -236,6 +239,39 @@ test('wallet and withdrawal metadata fail closed without logging private records
   }
   const f = fixture({respond:({path})=>path.includes('_withdrawal_ac_detail')?reply({id:1}):undefined});
   await assert.rejects(run(configFrom(env),f.deps),/提现活动身份/);
+});
+
+test('1022 inspect survives an unopened mall wallet (empty list) and falls back to user_info.gold',async()=>{
+  const f = fixture({respond:({path})=>path.endsWith('/virtual_currency_user_wallet')?reply([]):undefined});
+  const result = await run(configFrom(env),f.deps);
+  assert.equal(result.signin.inspect,true);
+  assert.equal(result.balance,100);
+  assert.ok(f.logs.some(line=>line.includes('商城钱包未开通')));
+  const wallet = f.requests.find(request=>request.path==='/aospay/virtual_currency_user_wallet');
+  assert.equal(wallet.url.pathname,'/mall-api/aospay/virtual_currency_user_wallet');
+  for (const path of ['/aoslottery/ac_lottery_times','/aospay/virtual_currency_user_bill','/aosbase/withdraw_show']) {
+    assert.ok(f.requests.some(request=>request.path===path),path);
+  }
+});
+
+test('1022 inspect reports failing auxiliary read APIs without aborting',async()=>{
+  const f = fixture({respond:({path})=>{
+    if (path==='/aoslottery/act_record') return reply({},'1007');
+    if (path==='/aoslottery/record_code_detail') return reply({},'1003');
+  }});
+  const result = await run(configFrom(env),f.deps);
+  assert.equal(result.signin.inspect,true);
+  assert.equal(result.balance,100);
+  assert.equal(result.issues.length,2);
+  assert.ok(result.issues.some(issue=>issue.includes('act_record')));
+  assert.ok(result.issues.some(issue=>issue.includes('1003')));
+  assert.ok(f.requests.some(request=>request.path==='/aosbase/withdraw_show'));
+  assert.ok(f.logs.some(line=>line.includes('附加只读接口有 2 项异常')));
+});
+
+test('1022 inspect still stops on login expiry from an auxiliary read API',async()=>{
+  const f = fixture({respond:({path})=>path==='/aoslottery/act_user'?reply({},'1001'):undefined});
+  await assert.rejects(run(configFrom(env),f.deps),/登录失效/);
 });
 
 test('manual and scheduled 1022 runs never draw or withdraw even with positive lottery chances',async()=>{

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
-import {API,STATIC,UA,Stop,configFrom,signature,identity,jsonRequest,ok,tenant,Client,
+import {API,MALL,MALL_PATHS,STATIC,UA,Stop,configFrom,signature,identity,jsonRequest,ok,tenant,Client,
   activityFromPage,checkRule,checkWaitBudget,signed,session,eligible,submitOnce,run,safeCode,
   MAX_WAIT_MINUTES,CHECKPOINT_INTERVAL_MS} from '../scripts/callmeye.mjs';
 
@@ -55,6 +55,30 @@ test('request redirects forbidden and domain allowlist enforced',async()=>{
   for(const url of ['https://evil.invalid/api/foo','https://ya.iyunxh.com.evil.invalid/api/foo',`${API}/../foo`]) {
     await assert.rejects(jsonRequest(url,{},()=>{throw new Error('must not call');}),Stop);
   }
+});
+test('aospay uses /mall-api only; a wrong prefix stops before any request',async()=>{
+  // Correct route reaches the network with the mall prefix.
+  for(const path of MALL_PATHS) {
+    let seen;
+    await jsonRequest(`${MALL}${path}`,{},async url=>{seen=url;return reply({});});
+    assert.equal(new URL(seen).pathname,`/mall-api${path}`);
+  }
+  // The old bug (/api/aospay/...) now fails closed instead of gateway 1007.
+  for(const url of [
+    ...[...MALL_PATHS].map(path=>`${API}${path}`),
+    `${MALL}/aosbase/user_info`, `${MALL}/aospay/unlisted`,
+    'https://static2-ya.iyunxh.com/mall-api/aospay/virtual_currency_user_wallet',
+    'https://ya.iyunxh.com/oss/aospay/virtual_currency_user_wallet'
+  ]) {
+    await assert.rejects(jsonRequest(url,{},()=>{throw new Error('must not call');}),Stop);
+  }
+  // Ordinary and static endpoints keep using /api.
+  for(const url of [`${API}/aosbase/user_info`,`${STATIC}/cms/page_getattr/1022.json`]) {
+    let called=false;
+    await jsonRequest(url,{},async()=>{called=true;return reply({});});
+    assert.ok(called);
+  }
+  assert.equal(MALL,'https://ya.iyunxh.com/mall-api');
 });
 test('network errors do not disclose URL or credentials, no retry',async()=>{
   let calls=0;

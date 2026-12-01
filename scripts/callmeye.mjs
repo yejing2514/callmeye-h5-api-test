@@ -4,6 +4,15 @@ import {performance} from 'node:perf_hooks';
 import {pathToFileURL} from 'node:url';
 
 export const API = 'https://ya.iyunxh.com/api';
+// aospay/* lives on the mall gateway, not on /api. Sending it to /api makes the
+// gateway answer 1007 URI_NOT_FOUND regardless of token, account or wallet state.
+export const MALL = 'https://ya.iyunxh.com/mall-api';
+export const MALL_PATHS = Object.freeze(new Set([
+  '/aospay/virtual_currency_user_wallet',
+  '/aospay/virtual_currency_user_bill',
+  '/aospay/virtual_currency_user_bill_stat',
+  '/aospay/virtual_currency_card_bind'
+]));
 export const STATIC = 'https://static2-ya.iyunxh.com/api';
 export const PAGE = 'https://linping.y-h5.iyunxh.com/module-page/home/home?id=621';
 export const UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 YUNXH-YDAPP/1.0';
@@ -117,7 +126,18 @@ export function identity(data, expected = EXPECTED_USER) {
 
 export async function jsonRequest(url, options = {}, fetchImpl = fetch) {
   const target = new URL(url);
-  if (![new URL(API).origin, new URL(STATIC).origin].includes(target.origin) || !target.pathname.startsWith('/api/') || target.username || target.password) {
+  const allowedOrigins = [new URL(API).origin, new URL(MALL).origin, new URL(STATIC).origin];
+  const mallPrefix = new URL(MALL).pathname; // '/mall-api'
+  const apiPrefix = new URL(API).pathname;   // '/api'
+  const isApi = target.pathname.startsWith(apiPrefix + '/');
+  const isMall = target.pathname.startsWith(mallPrefix + '/');
+  const rest = isApi ? target.pathname.slice(apiPrefix.length)
+    : isMall ? target.pathname.slice(mallPrefix.length) : null;
+  // Fail closed: a mall path must use /mall-api, every other path must use /api.
+  // This turns a misrouted wallet call into a local stop instead of gateway 1007.
+  const routed = rest !== null && (MALL_PATHS.has(rest)
+    ? isMall && target.origin === new URL(MALL).origin : isApi);
+  if (!allowedOrigins.includes(target.origin) || !routed || target.username || target.password) {
     throw new Stop('拒绝向非预期地址发送请求。');
   }
   let response;
@@ -187,7 +207,7 @@ export class Client {
       'Access-Wxclient-Type':'wx_app', 'Access-Api-Signature':signature(this.settings.appid,this.settings.appkey),
       'Access-Api-Dt':this.deviceToken, 'User-Agent':UA, 'Origin':new URL(this.page).origin, 'Referer':this.page};
     if (this.config.activity === '1022') headers.token = this.config.token;
-    const url = new URL(API + path);
+    const url = new URL((MALL_PATHS.has(path) ? MALL : API) + path);
     const options = {method, headers};
     if (method === 'GET') for (const [key,value] of Object.entries(data)) url.searchParams.set(key,String(value));
     else { headers['Content-Type']='application/json'; options.body=JSON.stringify(data); }
